@@ -25,7 +25,8 @@ from bs4 import BeautifulSoup
 import mapping as M
 
 API_VERSION = os.environ.get("SHOPIFY_API_VERSION", "2026-10")
-STORE = os.environ.get("SHOPIFY_STORE", "")  # 例: xxxx.myshopify.com
+# 例: xxxx.myshopify.com（https:// や末尾の / が付いていても可）
+STORE = re.sub(r"^https?://|/+$", "", os.environ.get("SHOPIFY_STORE", "").strip())
 CLIENT_ID = os.environ.get("SHOPIFY_CLIENT_ID", "")
 CLIENT_SECRET = os.environ.get("SHOPIFY_CLIENT_SECRET", "")
 BLOG_HANDLE = os.environ.get("SHOPIFY_BLOG_HANDLE", "idea")
