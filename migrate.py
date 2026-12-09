@@ -419,14 +419,19 @@ def run_groups(args):
                 log("   既に登録済み → スキップ")
                 LOG.append({"slug": handle, "status": "skip"})
                 continue
-            cache, parts = {}, []
+            cache, parts, used = {}, [], []
             for slug in g["slugs"]:
-                k = fetch_kizku(slug)
+                try:
+                    k = fetch_kizku(slug)
+                except Exception as e:  # 会員限定などで本文が取れない記事は除いて統合する
+                    log(f"   除外: {e}")
+                    continue
                 body = clean_body(k["body"], shop, args.dry_run, cache)
                 parts.append(f"## slug: {slug}\n### 元タイトル: {k['title']}\n{body}\n")
-            data = call_claude(GROUP_PROMPT.format(n=len(g["slugs"]), title=g["title"],
+                used.append(slug)
+            data = call_claude(GROUP_PROMPT.format(n=len(used), title=g["title"],
                                                    sources="\n".join(parts)))
-            missing = [s for s in g["slugs"] if f'id="{s}"' not in data["body_html"]]
+            missing = [s for s in used if f'id="{s}"' not in data["body_html"]]
             if missing:
                 log(f"   注意: アンカーが無いセクション {missing}")
             if args.dry_run:
