@@ -101,6 +101,29 @@ class Shopify:
                 return a["id"]
         return None
 
+    def blog_articles(self):
+        """ブログ内の全記事（id, handle, title, body）"""
+        out, cursor = [], None
+        while True:
+            d = self.gql(
+                """query($id:ID!, $after:String){ blog(id:$id){ articles(first:50, after:$after){
+                     nodes{ id handle title body } pageInfo{ hasNextPage endCursor } } } }""",
+                {"id": self.blog_id, "after": cursor})
+            page = d["blog"]["articles"]
+            out += page["nodes"]
+            if not page["pageInfo"]["hasNextPage"]:
+                return out
+            cursor = page["pageInfo"]["endCursor"]
+
+    def update_body(self, article_id, body):
+        d = self.gql(
+            """mutation($id:ID!, $article:ArticleUpdateInput!){ articleUpdate(id:$id, article:$article){
+                 article{ id } userErrors{ code field message } } }""",
+            {"id": article_id, "article": {"body": body}})
+        errs = d["articleUpdate"]["userErrors"]
+        if errs:
+            raise RuntimeError(json.dumps(errs, ensure_ascii=False))
+
     def update_article(self, article_id, title, body, summary="", image_url=None):
         """登録済みの記事の本文・画像を差し替える（公開状態は変えない）"""
         art = {"title": title, "body": body, "summary": summary}
@@ -262,9 +285,39 @@ def clean_body(body, shop: "Shopify | None", dry_run=False, img_cache=None):
     for p in body.find_all("p"):
         if not p.get_text(strip=True) and not p.find("img"):
             p.decompose()
+    tidy_headings(body)
     html = body.decode_contents()
     html = re.sub(r"\n{3,}", "\n\n", html).strip()
     return html
+
+
+# 絵文字（記号類・国旗・肌色・異体字セレクタ・ZWJ）。漢字やかなは含まない
+EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\U0001FC00-\U0001FFFF☀-➿⬀-⯿"
+    "←-⇿⌀-⏿■-◿⤀-⥿️︎‍⃣]"
+)
+H2_NUM_RE = re.compile(r"^\s*(?:\d{1,2}|[０-９]{1,2})\s*[.．、:：)）]\s*")
+
+
+def tidy_headings(body):
+    """見出しの絵文字・h2の手書き番号・手書きの目次を取り除く（変更があれば True）"""
+    changed = False
+    for h in body.find_all(["h2", "h3", "h4"]):
+        for s in list(h.find_all(string=True)):
+            new = EMOJI_RE.sub("", s)
+            if h.name == "h2" and s is h.find(string=True):
+                new = H2_NUM_RE.sub("", new)  # CSSで「01」を付けるので「1.」は二重になる
+            if new != s:
+                s.replace_with(new.lstrip() if s is h.find(string=True) else new)
+                changed = True
+        # 手書きの目次（見出し「目次」とその直後のリスト）はテーマの自動目次と重複する
+        if h.get_text(strip=True) == "目次":
+            nxt = h.find_next_sibling()
+            if nxt is not None and nxt.name in ("ul", "ol"):
+                nxt.decompose()
+            h.decompose()
+            changed = True
+    return changed
 
 
 # ---------------------------------------------------------------- 実行モード
@@ -316,6 +369,7 @@ GROUP_PROMPT = """あなたはEC支援会社「シェア株式会社」の編集
 # 条件
 - 対象読者：中小規模のネットショップ運営者、これからECを始める事業者
 - 冒頭に、この記事で何が分かるかを2〜3文で書いた導入段落（<p>）を置く
+- 見出しに絵文字や記号（★◆など）は使わない。h2の先頭に「1.」などの番号も付けない（デザイン側で番号を付けるため）
 - 各アイデアは <h2 id="旧スラッグ"> で1セクションにする（id は下記の slug をそのまま使う。リダイレクト先のアンカーになるため必須）
 - セクションの順番は、読者が実践しやすい流れに並べ替えてよい
 - 元記事の内容・具体例は残す。古い情報（年号・サービス名・料金など）は断定を避け、一般的な表現に直す
@@ -394,6 +448,35 @@ def run_groups(args):
             LOG.append({"slug": handle, "status": "error", "error": str(e)})
 
 
+def run_cleanup(args):
+    """登録済みの記事の見出しを整える（絵文字・h2の手書き番号・手書きの目次を削除）"""
+    shop = Shopify()  # 読み取りは dry-run でも行う
+    for a in shop.blog_articles():
+        if args.only and a["handle"] not in args.only:
+            continue
+        soup = BeautifulSoup(a["body"] or "", "html.parser")
+        before = [h.get_text(" ", strip=True) for h in soup.find_all(["h2", "h3", "h4"])]
+        if not tidy_headings(soup):
+            continue
+        after = [h.get_text(" ", strip=True) for h in soup.find_all(["h2", "h3", "h4"])]
+        log(f"■ {a['handle']}（{a['title']}）")
+        for b in before:
+            if b not in after:
+                log(f"   - {b}")
+        try:
+            if args.dry_run:
+                LOG.append({"slug": a["handle"], "status": "dry-run"})
+                continue
+            shop.update_body(a["id"], str(soup))
+            log("   更新OK")
+            LOG.append({"slug": a["handle"], "status": "updated"})
+        except Exception as e:
+            log(f"   エラー: {e}")
+            LOG.append({"slug": a["handle"], "status": "error", "error": str(e)})
+    if not LOG:
+        log("見出しを整える必要のある記事はありませんでした")
+
+
 def run_redirects(_args):
     os.makedirs("out", exist_ok=True)
     lines = [
@@ -438,12 +521,13 @@ def run_redirects(_args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["standalone", "groups", "redirects"])
+    ap.add_argument("mode", choices=["standalone", "groups", "cleanup", "redirects"])
     ap.add_argument("--only", type=lambda s: [x.strip() for x in s.split(",") if x.strip()])
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="登録済みの記事も本文・画像を差し替える")
     args = ap.parse_args()
-    {"standalone": run_standalone, "groups": run_groups, "redirects": run_redirects}[args.mode](args)
+    {"standalone": run_standalone, "groups": run_groups, "cleanup": run_cleanup,
+     "redirects": run_redirects}[args.mode](args)
     if LOG:
         os.makedirs("out", exist_ok=True)
         with open(f"out/result-{args.mode}.json", "w", encoding="utf-8") as f:
