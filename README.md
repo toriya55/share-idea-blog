@@ -51,3 +51,15 @@ kizku.com（WordPress）の記事を、office-share.jp（Shopify）のブログ�
 2. `.htaccess` を kizku.com に反映（ロリポップのFTPで、既存の `.htaccess` の `# BEGIN WordPress` より上に貼り付け）
 3. Search Console で office-share.jp にサイトマップを送信、kizku.com は「アドレス変更」ツールは使わない（ドメイン全体の移転ではないため）
 4. クリップ九州（clip-magazine.com）からの kizku.com へのリンクを office-share.jp/blogs/idea に張り替え
+
+## 毎日の自動投稿（post.py）
+
+`.github/workflows/daily_post.yml` が毎日 8:37（日本時間）に実行され、「オンラインショップのアイデア集」に記事を1本投稿します。
+
+- 観点は「商品 → 集客 → 導線 → リピート」の日替わり。テーマ候補とプロンプトは `prompts.py`
+- 本文のHTMLは見出し・段落・リスト・表・引用だけ（装飾はテーマのCSS `assets/idea-article.css` で当たる）
+- タグは `mapping.py` の `THEME_TAGS` から1〜3個＋全記事共通の `kizku`
+- 抜粋（一覧用）・メタディスクリプション・半角英数のURLハンドルを登録
+- アイキャッチは Shopify の素材集（https://www.shopify.com/stock-photos ）から記事に合う写真を選び、Shopifyの「ファイル」に取り込んで設定（使用済みの写真は避ける）
+- 公開／下書き：リポジトリの Settings → Secrets and variables → Actions → Variables に `POST_STATUS` を作り `draft` にすると下書きで登録（未設定なら公開）
+- 手動実行：Actions → 「アイデア集 自動投稿」→ Run workflow（dry_run にチェックで登録せず内容だけ確認。結果は Artifacts の daily-post）

@@ -496,7 +496,7 @@ def run_cleanup(args):
 
 
 def run_tags(args):
-    """mapping.TAGS のテーマ別タグを付ける（「まとめ」「要リライト」など既存のタグは残す）"""
+    """mapping.TAGS のテーマ別タグと、全記事共通の「kizku」タグを付ける（「まとめ」「要リライト」など既存のタグは残す）"""
     shop = Shopify()
     theme_tags = {t for ts in M.TAGS.values() for t in ts}
     seen = set()
@@ -505,11 +505,13 @@ def run_tags(args):
         if args.only and h not in args.only:
             continue
         seen.add(h)
-        if h not in M.TAGS:
-            log(f"■ {h}: タグの指定なし → そのまま")
-            continue
         keep = [t for t in (a.get("tags") or []) if t not in theme_tags]
-        new = keep + M.TAGS[h]
+        if h in M.TAGS:
+            new = keep + M.TAGS[h]
+        else:
+            new = list(a.get("tags") or [])  # 自動投稿の記事などは、テーマのタグを変えない
+        if M.COMMON_TAG not in new:
+            new.append(M.COMMON_TAG)
         if sorted(new) == sorted(a.get("tags") or []):
             continue
         log(f"■ {h}: {a.get('tags')} → {new}")
