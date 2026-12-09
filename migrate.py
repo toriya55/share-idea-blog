@@ -165,7 +165,7 @@ class Shopify:
         return None
 
     def create_article(self, handle, title, body, summary="", description="", image_url=None,
-                       tags=None):
+                       tags=None, published=False):
         art = {
             "blogId": self.blog_id,
             "title": title,
@@ -173,7 +173,7 @@ class Shopify:
             "body": body,
             "summary": summary,
             "author": {"name": AUTHOR},
-            "isPublished": False,
+            "isPublished": published,
             "tags": tags or [],
         }
         if description:
@@ -436,11 +436,15 @@ def run_groups(args):
                 LOG.append({"slug": handle, "status": "dry-run", "title": data["title"],
                             "missing_anchor": missing})
                 continue
-            art = shop.create_article(handle, data["title"], data["body_html"],
+            soup = BeautifulSoup(data["body_html"], "html.parser")
+            tidy_headings(soup)
+            first_img = soup.find("img", src=True)
+            art = shop.create_article(handle, data["title"], str(soup),
                                       summary=data.get("summary", ""),
                                       description=data.get("meta_description", ""),
-                                      tags=["まとめ"])
-            log(f"   登録OK（非公開） {art['id']}")
+                                      image_url=first_img["src"] if first_img else None,
+                                      tags=["まとめ"], published=True)
+            log(f"   登録OK（公開） {art['id']}")
             LOG.append({"slug": handle, "status": "created", "title": data["title"],
                         "id": art["id"], "missing_anchor": missing})
         except Exception as e:
