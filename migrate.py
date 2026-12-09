@@ -17,7 +17,7 @@ import os
 import re
 import sys
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -93,13 +93,33 @@ class Shopify:
         sys.exit(f"ブログ handle={BLOG_HANDLE} が見つかりません")
 
     def article_exists(self, handle):
+        """同じハンドルの記事があれば、その記事IDを返す（なければ None）"""
         d = self.gql('query($q:String!){ articles(first:5, query:$q){ nodes{ id handle blog{ id } } } }',
                      {"q": f"handle:{handle}"})
-        return any(a["handle"] == handle and a["blog"]["id"] == self.blog_id
-                   for a in d["articles"]["nodes"])
+        for a in d["articles"]["nodes"]:
+            if a["handle"] == handle and a["blog"]["id"] == self.blog_id:
+                return a["id"]
+        return None
+
+    def update_article(self, article_id, title, body, summary="", image_url=None):
+        """登録済みの記事の本文・画像を差し替える（公開状態は変えない）"""
+        art = {"title": title, "body": body, "summary": summary}
+        if image_url:
+            art["image"] = {"url": image_url, "altText": title}
+        d = self.gql(
+            """mutation($id:ID!, $article:ArticleUpdateInput!){ articleUpdate(id:$id, article:$article){
+                 article{ id handle } userErrors{ code field message } } }""",
+            {"id": article_id, "article": art})
+        errs = d["articleUpdate"]["userErrors"]
+        if errs:
+            raise RuntimeError(json.dumps(errs, ensure_ascii=False))
+        return d["articleUpdate"]["article"]
 
     def upload_image(self, src, alt=""):
         """外部URLの画像をShopifyの「ファイル」に取り込み、CDNのURLを返す"""
+        # 日本語などを含むファイル名はURLエンコードしないと取り込めない
+        p = urlsplit(src)
+        src = urlunsplit((p.scheme, p.netloc, quote(unquote(p.path), safe="/"), p.query, ""))
         d = self.gql(
             """mutation($files:[FileCreateInput!]!){ fileCreate(files:$files){
                  files{ id fileStatus } userErrors{ field message } } }""",
@@ -257,7 +277,8 @@ def run_standalone(args):
     for slug in slugs:
         log(f"■ {slug}")
         try:
-            if shop and shop.article_exists(slug):
+            existing = shop.article_exists(slug) if shop else None
+            if existing and not args.force:
                 log("   既に登録済み → スキップ")
                 LOG.append({"slug": slug, "status": "skip"})
                 continue
@@ -272,6 +293,12 @@ def run_standalone(args):
                     f.write(f"<h1>{k['title']}</h1>\n{body}")
                 log(f"   [dry-run] {k['title']} / 本文{len(body)}字 → out/{slug}.html")
                 LOG.append({"slug": slug, "status": "dry-run", "title": k["title"]})
+                continue
+            if existing:
+                art = shop.update_article(existing, k["title"], body, summary=k["description"],
+                                          image_url=img)
+                log(f"   差し替えOK {art['id']}")
+                LOG.append({"slug": slug, "status": "updated", "title": k["title"], "id": art["id"]})
                 continue
             art = shop.create_article(slug, k["title"], body, summary=k["description"],
                                       description=k["description"], image_url=img, tags=tags)
@@ -414,6 +441,7 @@ def main():
     ap.add_argument("mode", choices=["standalone", "groups", "redirects"])
     ap.add_argument("--only", type=lambda s: [x.strip() for x in s.split(",") if x.strip()])
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true", help="登録済みの記事も本文・画像を差し替える")
     args = ap.parse_args()
     {"standalone": run_standalone, "groups": run_groups, "redirects": run_redirects}[args.mode](args)
     if LOG:
