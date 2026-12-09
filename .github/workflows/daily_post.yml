@@ -1,0 +1,46 @@
+name: アイデア集 自動投稿
+
+on:
+  schedule:
+    - cron: "37 23 * * *"   # 毎日 08:37（日本時間）
+  workflow_dispatch:
+    inputs:
+      perspective:
+        description: "観点（auto＝日替わり）"
+        type: choice
+        options: [auto, 商品, 集客, 導線, リピート]
+        default: auto
+      dry_run:
+        description: "テスト実行（Shopifyに登録せず、記事の内容だけ確認する）"
+        type: boolean
+        default: true
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: 記事を作成して投稿
+        env:
+          SHOPIFY_STORE: ${{ secrets.SHOPIFY_STORE }}
+          SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+          SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          POST_STATUS: ${{ vars.POST_STATUS || 'publish' }}
+        run: |
+          ARGS=""
+          if [ -n "${{ inputs.perspective }}" ] && [ "${{ inputs.perspective }}" != "auto" ]; then ARGS="$ARGS --perspective ${{ inputs.perspective }}"; fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          python post.py $ARGS
+      - name: 結果を保存
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-post
+          path: out/
+          if-no-files-found: ignore
