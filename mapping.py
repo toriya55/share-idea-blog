@@ -139,3 +139,44 @@ def all_slugs():
     for g in GROUPS.values():
         s += g["slugs"]
     return s
+
+
+# ---------------------------------------------------------------- テーマ別タグ
+# 一覧ページ上部の「扱うテーマ」と揃える。関連記事は同じタグの記事を優先して表示する
+TAGS = {
+    # まとめ記事
+    "shipping-packaging-ideas": ["購入導線", "リピート施策"],
+    "product-planning-ideas": ["商品企画"],
+    "repeat-customer-ideas": ["リピート施策", "商品企画"],
+    "product-page-ideas": ["商品ページ"],
+    "purchase-flow-ideas": ["購入導線", "サイト制作・デザイン"],
+    "shop-launch-checklist": ["開業準備"],
+    "promotion-ideas": ["販促キャンペーン", "リピート施策"],
+    "review-questionnaire-ideas": ["販促キャンペーン", "商品ページ"],
+    "ec-seo-basics": ["集客・SEO"],
+    "sns-channel-ideas": ["SNS", "集客・SEO", "モール・Amazon"],
+    "craftbeer-ec-cases": ["開業準備", "集客・SEO"],
+    # 単独記事
+    "wordpressorstudio": ["サイト制作・デザイン"],
+    "x-amazon-affiliate-ads": ["SNS", "モール・Amazon"],
+    "trademark": ["モール・Amazon", "トラブル対策"],
+    "creemajp": ["トラブル対策"],
+    "furusatotax": ["商品ページ", "商品企画"],
+    "acount-unification": ["SNS", "開業準備"],
+    "opencampaign": ["販促キャンペーン", "開業準備"],
+    "amazonflyer": ["モール・Amazon", "販促キャンペーン"],
+    "amazon-url": ["モール・Amazon"],
+    "leaflets": ["販促キャンペーン", "リピート施策"],
+    "foodec": ["集客・SEO"],
+    "gothicfont": ["サイト制作・デザイン"],
+    "hearingsheet-for-apparel": ["サイト制作・デザイン"],
+    "longlp": ["サイト制作・デザイン", "商品ページ"],
+    "ec-background-color": ["サイト制作・デザイン"],
+    # 書き直し予定（非公開）
+    "shopify-ga4": ["Shopify", "集客・SEO"],
+    "price-setting": ["商品企画"],
+    "amazonseo": ["モール・Amazon", "集客・SEO"],
+    "trademark-2": ["モール・Amazon", "トラブル対策"],
+    "pre-order": ["商品企画", "購入導線"],
+    "member-registration": ["購入導線", "リピート施策"],
+}

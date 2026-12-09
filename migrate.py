@@ -107,7 +107,7 @@ class Shopify:
         while True:
             d = self.gql(
                 """query($id:ID!, $after:String){ blog(id:$id){ articles(first:50, after:$after){
-                     nodes{ id handle title body } pageInfo{ hasNextPage endCursor } } } }""",
+                     nodes{ id handle title body tags } pageInfo{ hasNextPage endCursor } } } }""",
                 {"id": self.blog_id, "after": cursor})
             page = d["blog"]["articles"]
             out += page["nodes"]
@@ -120,6 +120,15 @@ class Shopify:
             """mutation($id:ID!, $article:ArticleUpdateInput!){ articleUpdate(id:$id, article:$article){
                  article{ id } userErrors{ code field message } } }""",
             {"id": article_id, "article": {"body": body}})
+        errs = d["articleUpdate"]["userErrors"]
+        if errs:
+            raise RuntimeError(json.dumps(errs, ensure_ascii=False))
+
+    def update_tags(self, article_id, tags):
+        d = self.gql(
+            """mutation($id:ID!, $article:ArticleUpdateInput!){ articleUpdate(id:$id, article:$article){
+                 article{ id tags } userErrors{ code field message } } }""",
+            {"id": article_id, "article": {"tags": tags}})
         errs = d["articleUpdate"]["userErrors"]
         if errs:
             raise RuntimeError(json.dumps(errs, ensure_ascii=False))
@@ -486,6 +495,36 @@ def run_cleanup(args):
         log("見出しを整える必要のある記事はありませんでした")
 
 
+def run_tags(args):
+    """mapping.TAGS のテーマ別タグを付ける（「まとめ」「要リライト」など既存のタグは残す）"""
+    shop = Shopify()
+    theme_tags = {t for ts in M.TAGS.values() for t in ts}
+    seen = set()
+    for a in shop.blog_articles():
+        h = a["handle"]
+        if args.only and h not in args.only:
+            continue
+        seen.add(h)
+        if h not in M.TAGS:
+            log(f"■ {h}: タグの指定なし → そのまま")
+            continue
+        keep = [t for t in (a.get("tags") or []) if t not in theme_tags]
+        new = keep + M.TAGS[h]
+        if sorted(new) == sorted(a.get("tags") or []):
+            continue
+        log(f"■ {h}: {a.get('tags')} → {new}")
+        try:
+            if not args.dry_run:
+                shop.update_tags(a["id"], new)
+            LOG.append({"slug": h, "status": "dry-run" if args.dry_run else "updated", "tags": new})
+        except Exception as e:
+            log(f"   エラー: {e}")
+            LOG.append({"slug": h, "status": "error", "error": str(e)})
+    for h in M.TAGS:
+        if h not in seen and not args.only:
+            log(f"注意: {h} はブログに見つかりませんでした")
+
+
 def run_redirects(_args):
     os.makedirs("out", exist_ok=True)
     lines = [
@@ -530,12 +569,12 @@ def run_redirects(_args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["standalone", "groups", "cleanup", "redirects"])
+    ap.add_argument("mode", choices=["standalone", "groups", "cleanup", "tags", "redirects"])
     ap.add_argument("--only", type=lambda s: [x.strip() for x in s.split(",") if x.strip()])
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="登録済みの記事も本文・画像を差し替える")
     args = ap.parse_args()
-    {"standalone": run_standalone, "groups": run_groups, "cleanup": run_cleanup,
+    {"standalone": run_standalone, "groups": run_groups, "cleanup": run_cleanup, "tags": run_tags,
      "redirects": run_redirects}[args.mode](args)
     if LOG:
         os.makedirs("out", exist_ok=True)
