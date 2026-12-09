@@ -16,6 +16,10 @@ on:
         description: "テスト実行（Shopifyに登録せず、変換結果だけ確認する）"
         type: boolean
         default: true
+      force:
+        description: "登録済みの記事も本文・画像を差し替える"
+        type: boolean
+        default: false
 
 jobs:
   migrate:
@@ -37,6 +41,7 @@ jobs:
           ARGS="${{ inputs.mode }}"
           if [ -n "${{ inputs.only }}" ]; then ARGS="$ARGS --only ${{ inputs.only }}"; fi
           if [ "${{ inputs.dry_run }}" = "true" ] && [ "${{ inputs.mode }}" != "redirects" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           python migrate.py $ARGS
       - name: 結果を保存
         if: always()
