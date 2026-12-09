@@ -1,0 +1,422 @@
+"""kizku.com の記事を office-share.jp/blogs/idea（Shopify）へ移行する
+
+使い方（GitHub Actions から実行）
+  python migrate.py standalone [--only slug1,slug2] [--dry-run]
+      MIGRATE / REWRITE の記事をそのまま移す
+  python migrate.py groups [--only handle1] [--dry-run]
+      まとめ記事を Claude API で作成して登録する
+  python migrate.py redirects
+      kizku.com 用の .htaccess（リダイレクト設定）を出力する
+
+記事はすべて「非公開（下書き）」で登録する。公開は管理画面で内容を確認してから行う。
+同じハンドルの記事がすでにある場合はスキップする（何度実行しても重複しない）。
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+import mapping as M
+
+API_VERSION = os.environ.get("SHOPIFY_API_VERSION", "2026-10")
+STORE = os.environ.get("SHOPIFY_STORE", "")  # 例: xxxx.myshopify.com
+CLIENT_ID = os.environ.get("SHOPIFY_CLIENT_ID", "")
+CLIENT_SECRET = os.environ.get("SHOPIFY_CLIENT_SECRET", "")
+BLOG_HANDLE = os.environ.get("SHOPIFY_BLOG_HANDLE", "idea")
+AUTHOR = os.environ.get("ARTICLE_AUTHOR", "シェア株式会社")
+ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
+
+UA = {"User-Agent": "Mozilla/5.0 (kizku-migration; +https://office-share.jp/)"}
+KIZKU_WAIT = 2.0  # ロリポップの429対策：kizku.comへのアクセス間隔（秒）
+
+LOG = []
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+# ---------------------------------------------------------------- Shopify
+class Shopify:
+    def __init__(self):
+        if not (STORE and CLIENT_ID and CLIENT_SECRET):
+            sys.exit("SHOPIFY_STORE / SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET が未設定です")
+        r = requests.post(
+            f"https://{STORE}/admin/oauth/access_token",
+            data={"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+                  "grant_type": "client_credentials"},
+            timeout=30,
+        )
+        if r.status_code != 200:
+            sys.exit(f"アクセストークンの取得に失敗しました: {r.status_code} {r.text[:300]}")
+        self.token = r.json()["access_token"]
+        self.url = f"https://{STORE}/admin/api/{API_VERSION}/graphql.json"
+        self.blog_id = self._blog_id()
+
+    def gql(self, query, variables=None):
+        for attempt in range(5):
+            r = requests.post(self.url, json={"query": query, "variables": variables or {}},
+                              headers={"X-Shopify-Access-Token": self.token}, timeout=60)
+            if r.status_code == 429:
+                time.sleep(2 + attempt * 2)
+                continue
+            r.raise_for_status()
+            data = r.json()
+            if data.get("errors"):
+                if any("THROTTLED" in json.dumps(e) for e in data["errors"]):
+                    time.sleep(2 + attempt * 2)
+                    continue
+                raise RuntimeError(json.dumps(data["errors"], ensure_ascii=False))
+            return data["data"]
+        raise RuntimeError("Shopify API: リトライ上限")
+
+    def _blog_id(self):
+        d = self.gql('query($q:String!){ blogs(first:5, query:$q){ nodes{ id handle title } } }',
+                     {"q": f"handle:{BLOG_HANDLE}"})
+        for b in d["blogs"]["nodes"]:
+            if b["handle"] == BLOG_HANDLE:
+                log(f"ブログ: {b['title']} ({b['id']})")
+                return b["id"]
+        sys.exit(f"ブログ handle={BLOG_HANDLE} が見つかりません")
+
+    def article_exists(self, handle):
+        d = self.gql('query($q:String!){ articles(first:5, query:$q){ nodes{ id handle blog{ id } } } }',
+                     {"q": f"handle:{handle}"})
+        return any(a["handle"] == handle and a["blog"]["id"] == self.blog_id
+                   for a in d["articles"]["nodes"])
+
+    def upload_image(self, src, alt=""):
+        """外部URLの画像をShopifyの「ファイル」に取り込み、CDNのURLを返す"""
+        d = self.gql(
+            """mutation($files:[FileCreateInput!]!){ fileCreate(files:$files){
+                 files{ id fileStatus } userErrors{ field message } } }""",
+            {"files": [{"originalSource": src, "contentType": "IMAGE", "alt": alt[:500]}]})
+        errs = d["fileCreate"]["userErrors"]
+        if errs:
+            log(f"   画像取り込み失敗 {src}: {errs}")
+            return None
+        fid = d["fileCreate"]["files"][0]["id"]
+        for _ in range(30):
+            time.sleep(2)
+            n = self.gql('query($id:ID!){ node(id:$id){ ... on MediaImage{ fileStatus image{ url } } } }',
+                         {"id": fid})["node"]
+            if n and n["fileStatus"] == "READY" and n.get("image"):
+                return n["image"]["url"]
+            if n and n["fileStatus"] == "FAILED":
+                log(f"   画像処理失敗 {src}")
+                return None
+        log(f"   画像処理タイムアウト {src}")
+        return None
+
+    def create_article(self, handle, title, body, summary="", description="", image_url=None,
+                       tags=None):
+        art = {
+            "blogId": self.blog_id,
+            "title": title,
+            "handle": handle,
+            "body": body,
+            "summary": summary,
+            "author": {"name": AUTHOR},
+            "isPublished": False,
+            "tags": tags or [],
+        }
+        if description:
+            art["metafields"] = [{"namespace": "global", "key": "description_tag",
+                                  "type": "single_line_text_field", "value": description[:320]}]
+        if image_url:
+            art["image"] = {"url": image_url, "altText": title}
+        d = self.gql(
+            """mutation($article:ArticleCreateInput!){ articleCreate(article:$article){
+                 article{ id handle } userErrors{ code field message } } }""",
+            {"article": art})
+        errs = d["articleCreate"]["userErrors"]
+        if errs:
+            raise RuntimeError(json.dumps(errs, ensure_ascii=False))
+        return d["articleCreate"]["article"]
+
+
+# ---------------------------------------------------------------- kizku 取得・整形
+def fetch_kizku(slug):
+    url = f"{M.KIZKU}/idea/{slug}/"
+    time.sleep(KIZKU_WAIT)
+    r = requests.get(url, headers=UA, timeout=30)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    title = (soup.select_one("h1") or soup.title).get_text(strip=True)
+    title = re.sub(r"\s*\|\s*Kizku\s*$", "", title)
+    desc = soup.select_one('meta[name="description"]')
+    og = soup.select_one('meta[property="og:image"]')
+    body = soup.select_one(".post_content")
+    if body is None:
+        raise RuntimeError(f"{slug}: 本文（.post_content）が見つかりません")
+    description = desc["content"].strip() if desc and desc.get("content") else ""
+    if not description or "サンプルテキスト" in description:
+        # テーマの初期値のままの記事が多いため、本文の冒頭から作る
+        text = re.sub(r"\s+", "", body.get_text(" "))
+        description = text[:110] + ("…" if len(text) > 110 else "")
+    return {
+        "url": url,
+        "title": title,
+        "description": description,
+        "og_image": og["content"] if og and og.get("content") else None,
+        "body": body,
+    }
+
+
+def remap_link(href):
+    """kizku.com 内のリンクを移行先URLに置き換える"""
+    if not href:
+        return href
+    p = urlparse(urljoin(M.KIZKU + "/", href))
+    if p.netloc not in ("kizku.com", "www.kizku.com"):
+        return href
+    m = re.match(r"^/idea/([^/]+)/?$", p.path)
+    if m:
+        t = M.slug_target(m.group(1))
+        return t or urljoin(M.KIZKU, p.path)  # HOLDはkizkuのまま
+    if p.path.startswith("/wp-content/"):
+        return urljoin(M.KIZKU, p.path)
+    return M.NEW_BLOG
+
+
+def clean_body(body, shop: "Shopify | None", dry_run=False, img_cache=None):
+    """WordPress(TCD)の本文HTMLをShopifyブログ向けに整える"""
+    img_cache = img_cache if img_cache is not None else {}
+    for t in body.select("script, style, noscript, iframe[src*='googletagmanager']"):
+        t.decompose()
+    # 見出し：記事タイトルがh1のため、h2が無い記事は h3→h2, h4→h3 に繰り上げる
+    if not body.find("h2"):
+        h3s, h4s = body.find_all("h3"), body.find_all("h4")
+        for t in h3s:
+            t.name = "h2"
+        for t in h4s:
+            t.name = "h3"
+    # マーカー → 強調
+    for t in body.select("span.marker, span[class*=marker]"):
+        t.name = "strong"
+        t.attrs = {}
+    # 画像
+    for img in body.find_all("img"):
+        src = img.get("data-src") or img.get("src")
+        if not src:
+            img.decompose()
+            continue
+        src = urljoin(M.KIZKU + "/", src)
+        alt = img.get("alt", "")
+        if src not in img_cache:
+            img_cache[src] = src if (dry_run or shop is None) else (shop.upload_image(src, alt) or src)
+        new = {"src": img_cache[src], "alt": alt, "loading": "lazy"}
+        if img.get("width"):
+            new["width"] = img["width"]
+        if img.get("height"):
+            new["height"] = img["height"]
+        img.attrs = new
+    # リンク
+    for a in body.find_all("a"):
+        href = remap_link(a.get("href"))
+        keep = {"href": href} if href else {}
+        if a.get("target") == "_blank":
+            keep.update({"target": "_blank", "rel": "noopener"})
+        a.attrs = keep
+    # class / style / id(WordPress由来) を除去
+    for t in body.find_all(True):
+        if t.name in ("img", "a"):
+            continue
+        for k in list(t.attrs):
+            if k in ("class", "style", "id") or k.startswith("data-"):
+                del t.attrs[k]
+    # 空の段落を除去
+    for p in body.find_all("p"):
+        if not p.get_text(strip=True) and not p.find("img"):
+            p.decompose()
+    html = body.decode_contents()
+    html = re.sub(r"\n{3,}", "\n\n", html).strip()
+    return html
+
+
+# ---------------------------------------------------------------- 実行モード
+def run_standalone(args):
+    slugs = M.MIGRATE + M.REWRITE
+    if args.only:
+        slugs = [s for s in slugs if s in args.only]
+    shop = None if args.dry_run else Shopify()
+    os.makedirs("out", exist_ok=True)
+    for slug in slugs:
+        log(f"■ {slug}")
+        try:
+            if shop and shop.article_exists(slug):
+                log("   既に登録済み → スキップ")
+                LOG.append({"slug": slug, "status": "skip"})
+                continue
+            k = fetch_kizku(slug)
+            body = clean_body(k["body"], shop, args.dry_run)
+            img = None
+            if k["og_image"] and "noimage" not in k["og_image"]:
+                img = k["og_image"] if args.dry_run else shop.upload_image(k["og_image"], k["title"])
+            tags = ["要リライト"] if slug in M.REWRITE else []
+            if args.dry_run:
+                with open(f"out/{slug}.html", "w", encoding="utf-8") as f:
+                    f.write(f"<h1>{k['title']}</h1>\n{body}")
+                log(f"   [dry-run] {k['title']} / 本文{len(body)}字 → out/{slug}.html")
+                LOG.append({"slug": slug, "status": "dry-run", "title": k["title"]})
+                continue
+            art = shop.create_article(slug, k["title"], body, summary=k["description"],
+                                      description=k["description"], image_url=img, tags=tags)
+            log(f"   登録OK（非公開） {art['id']}")
+            LOG.append({"slug": slug, "status": "created", "title": k["title"], "id": art["id"]})
+        except Exception as e:  # 1本失敗しても続ける
+            log(f"   エラー: {e}")
+            LOG.append({"slug": slug, "status": "error", "error": str(e)})
+
+
+GROUP_PROMPT = """あなたはEC支援会社「シェア株式会社」の編集者です。
+以下は当社の旧サイトに掲載していた、ネットショップ運営の短いアイデア記事（{n}本）です。
+これらを1本のまとめ記事「{title}」に再構成してください。
+
+# 条件
+- 対象読者：中小規模のネットショップ運営者、これからECを始める事業者
+- 冒頭に、この記事で何が分かるかを2〜3文で書いた導入段落（<p>）を置く
+- 各アイデアは <h2 id="旧スラッグ"> で1セクションにする（id は下記の slug をそのまま使う。リダイレクト先のアンカーになるため必須）
+- セクションの順番は、読者が実践しやすい流れに並べ替えてよい
+- 元記事の内容・具体例は残す。古い情報（年号・サービス名・料金など）は断定を避け、一般的な表現に直す
+- 各セクションは 150〜400字程度。必要に応じて <h3>, <ul>, <ol>, <strong> を使う
+- 画像は元記事の画像URLのうち、内容に合うものだけ <img src="..." alt="..."> で使ってよい（新しいURLは作らない）
+- 最後に「まとめ」の <h2>（id なし）を置き、シェア株式会社へのEC運営の相談を自然に促す1〜2文を入れる（リンク: https://office-share.jp/pages/contact）
+- 出力は次のJSONのみ（前後に説明文やコードブロック記号を付けない）
+{{"title": "記事タイトル（32字前後、検索されやすい表現）", "summary": "一覧用の抜粋（80〜120字）", "meta_description": "検索結果用の説明文（100〜120字）", "body_html": "本文HTML"}}
+
+# 元記事
+{sources}
+"""
+
+
+def call_claude(prompt):
+    if not ANTHROPIC_KEY:
+        sys.exit("ANTHROPIC_API_KEY が未設定です")
+    for attempt in range(3):
+        r = requests.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01",
+                     "content-type": "application/json"},
+            json={"model": CLAUDE_MODEL, "max_tokens": 16000,
+                  "messages": [{"role": "user", "content": prompt}]},
+            timeout=300)
+        if r.status_code in (429, 500, 529):
+            time.sleep(10 * (attempt + 1))
+            continue
+        r.raise_for_status()
+        text = "".join(b.get("text", "") for b in r.json()["content"])
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+        return json.loads(text)
+    raise RuntimeError("Claude API: リトライ上限")
+
+
+def run_groups(args):
+    handles = list(M.GROUPS)
+    if args.only:
+        handles = [h for h in handles if h in args.only]
+    shop = None if args.dry_run else Shopify()
+    os.makedirs("out", exist_ok=True)
+    for handle in handles:
+        g = M.GROUPS[handle]
+        log(f"■ {handle}（{len(g['slugs'])}本を統合）")
+        try:
+            if shop and shop.article_exists(handle):
+                log("   既に登録済み → スキップ")
+                LOG.append({"slug": handle, "status": "skip"})
+                continue
+            cache, parts = {}, []
+            for slug in g["slugs"]:
+                k = fetch_kizku(slug)
+                body = clean_body(k["body"], shop, args.dry_run, cache)
+                parts.append(f"## slug: {slug}\n### 元タイトル: {k['title']}\n{body}\n")
+            data = call_claude(GROUP_PROMPT.format(n=len(g["slugs"]), title=g["title"],
+                                                   sources="\n".join(parts)))
+            missing = [s for s in g["slugs"] if f'id="{s}"' not in data["body_html"]]
+            if missing:
+                log(f"   注意: アンカーが無いセクション {missing}")
+            if args.dry_run:
+                with open(f"out/{handle}.html", "w", encoding="utf-8") as f:
+                    f.write(f"<h1>{data['title']}</h1>\n{data['body_html']}")
+                log(f"   [dry-run] {data['title']} → out/{handle}.html")
+                LOG.append({"slug": handle, "status": "dry-run", "title": data["title"],
+                            "missing_anchor": missing})
+                continue
+            art = shop.create_article(handle, data["title"], data["body_html"],
+                                      summary=data.get("summary", ""),
+                                      description=data.get("meta_description", ""),
+                                      tags=["まとめ"])
+            log(f"   登録OK（非公開） {art['id']}")
+            LOG.append({"slug": handle, "status": "created", "title": data["title"],
+                        "id": art["id"], "missing_anchor": missing})
+        except Exception as e:
+            log(f"   エラー: {e}")
+            LOG.append({"slug": handle, "status": "error", "error": str(e)})
+
+
+def run_redirects(_args):
+    os.makedirs("out", exist_ok=True)
+    lines = [
+        "# ---- kizku.com → office-share.jp/blogs/idea 301リダイレクト（ここから） ----",
+        "# 「# BEGIN WordPress」より上に貼り付けてください",
+        "<IfModule mod_rewrite.c>",
+        "RewriteEngine On",
+        "",
+        "# 記事（旧URL → 新URL）",
+    ]
+    for slug in sorted(set(M.all_slugs())):
+        t = M.slug_target(slug)
+        if t is None:
+            continue
+        flags = "[R=301,L,NE]" if "#" in t else "[R=301,L]"
+        lines.append(f"RewriteRule ^idea/{re.escape(slug)}/?$ {t} {flags}")
+    lines += ["", "# 記事以外"]
+    for pattern, t in M.OTHER_REDIRECTS:
+        lines.append(f"RewriteRule {pattern.replace('^/', '^')} {t} [R=301,L]")
+    hold = "|".join(re.escape(s) for s in M.HOLD)
+    lines += [
+        "",
+        "# 上記以外はブログのトップへ（WordPress管理画面・画像・判断待ちの記事は除く）",
+        "RewriteCond %{REQUEST_URI} !^/(wp-admin|wp-login\\.php|wp-content|wp-includes|wp-json)",
+        f"RewriteCond %{{REQUEST_URI}} !^/idea/({hold})/?$",
+        f"RewriteRule ^ {M.NEW_BLOG} [R=301,L]",
+        "</IfModule>",
+        "# ---- kizku.com リダイレクト（ここまで） ----",
+    ]
+    with open("out/htaccess.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    # 対応表
+    with open("out/redirect-map.csv", "w", encoding="utf-8") as f:
+        f.write("旧URL,区分,新URL\n")
+        for slug in M.all_slugs():
+            kind = ("MIGRATE" if slug in M.MIGRATE else "REWRITE" if slug in M.REWRITE else
+                    "HOLD" if slug in M.HOLD else "DROP" if slug in M.DROP else
+                    "REDIRECT" if slug in M.REDIRECT else "GROUP")
+            f.write(f"{M.KIZKU}/idea/{slug}/,{kind},{M.slug_target(slug) or '（kizkuに残す）'}\n")
+    log("out/htaccess.txt と out/redirect-map.csv を出力しました")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=["standalone", "groups", "redirects"])
+    ap.add_argument("--only", type=lambda s: [x.strip() for x in s.split(",") if x.strip()])
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    {"standalone": run_standalone, "groups": run_groups, "redirects": run_redirects}[args.mode](args)
+    if LOG:
+        os.makedirs("out", exist_ok=True)
+        with open(f"out/result-{args.mode}.json", "w", encoding="utf-8") as f:
+            json.dump(LOG, f, ensure_ascii=False, indent=2)
+        errors = [x for x in LOG if x["status"] == "error"]
+        log(f"\n完了：{len(LOG)}件（エラー {len(errors)}件）")
+
+
+if __name__ == "__main__":
+    main()
