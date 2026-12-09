@@ -23,14 +23,18 @@ MIGRATE = [
 # ③ 移したあと書き直す（表示回数は多いがクリックが少ない／情報が古い）
 REWRITE = [
     "shopify-ga4", "price-setting", "amazonseo", "trademark-2", "pre-order",
-    "member-registration", "ecsupport", "paymentcost",
+    "member-registration",
 ]
 
 # ② EC支援と関係が薄い：判断待ち（kizku.comに残したまま）
 HOLD = ["hoikushi", "youtuber-rule", "ikujimedia"]
 
 # 移さない
-DROP = ["list"]  # パスワード保護の記事
+DROP = [
+    "list",         # パスワード保護の記事
+    "ecsupport",    # 会員限定・情報が古いため移行しない（2026/12/9 決定）
+    "paymentcost",  # 会員限定・情報が古いため移行しない（2026/12/9 決定）
+]
 
 # 別の記事へ寄せる
 REDIRECT = {
