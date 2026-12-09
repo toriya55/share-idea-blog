@@ -49,14 +49,19 @@ class Shopify:
     def __init__(self):
         if not (STORE and CLIENT_ID and CLIENT_SECRET):
             sys.exit("SHOPIFY_STORE / SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET が未設定です")
-        r = requests.post(
-            f"https://{STORE}/admin/oauth/access_token",
-            data={"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
-                  "grant_type": "client_credentials"},
-            timeout=30,
-        )
+        url = f"https://{STORE}/admin/oauth/access_token"
+        payload = {"client_id": CLIENT_ID.strip(), "client_secret": CLIENT_SECRET.strip(),
+                   "grant_type": "client_credentials"}
+        log(f"接続先: {url} / client_id: {payload['client_id'][:6]}…（{len(payload['client_id'])}文字）"
+            f" / secret: {len(payload['client_secret'])}文字")
+        r = requests.post(url, data=payload, timeout=30)
         if r.status_code != 200:
-            sys.exit(f"アクセストークンの取得に失敗しました: {r.status_code} {r.text[:300]}")
+            r2 = requests.post(url, json=payload, timeout=30)  # JSON形式でも試す
+            if r2.status_code == 200:
+                r = r2
+        if r.status_code != 200:
+            text = BeautifulSoup(r.text, "html.parser").get_text(" ", strip=True)
+            sys.exit(f"アクセストークンの取得に失敗しました: {r.status_code} {text[:600]}")
         self.token = r.json()["access_token"]
         self.url = f"https://{STORE}/admin/api/{API_VERSION}/graphql.json"
         self.blog_id = self._blog_id()
