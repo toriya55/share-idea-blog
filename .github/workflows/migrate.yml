@@ -6,7 +6,7 @@ on:
       mode:
         description: "実行内容"
         type: choice
-        options: [standalone, groups, redirects]
+        options: [standalone, groups, cleanup, redirects]
         default: standalone
       only:
         description: "対象を絞る（カンマ区切りのスラッグ／ハンドル。空欄なら全部）"
