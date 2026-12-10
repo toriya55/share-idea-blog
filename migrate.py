@@ -548,9 +548,11 @@ def run_redirects(_args):
         lines.append(f"RewriteRule {pattern.replace('^/', '^')} {t} [R=301,L]")
     lines += [
         "",
-        "# 上記以外はブログのトップへ（WordPress管理画面・画像は除く）",
-        "RewriteCond %{REQUEST_URI} !^/(wp-admin|wp-login\\.php|wp-content|wp-includes|wp-json)",
+        "# 上記以外はブログのトップへ（WordPress管理画面・SiteGuardのログインURL・画像は除く）",
+        "RewriteCond %{REQUEST_URI} !^/(wp-admin|wp-login\\.php|login_[0-9]+|wp-content|wp-includes|wp-json|wp-cron\\.php)",
     ]
+    # テーマ（TCD）の会員ログイン画面 /?memberpage=… は管理画面へのログインに使うため転送しない
+    lines.append("RewriteCond %{QUERY_STRING} !(^|&)memberpage=")
     if M.HOLD:
         hold = "|".join(re.escape(s) for s in M.HOLD)
         lines.append(f"RewriteCond %{{REQUEST_URI}} !^/idea/({hold})/?$")
