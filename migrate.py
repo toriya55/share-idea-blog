@@ -546,12 +546,15 @@ def run_redirects(_args):
     lines += ["", "# 記事以外"]
     for pattern, t in M.OTHER_REDIRECTS:
         lines.append(f"RewriteRule {pattern.replace('^/', '^')} {t} [R=301,L]")
-    hold = "|".join(re.escape(s) for s in M.HOLD)
     lines += [
         "",
-        "# 上記以外はブログのトップへ（WordPress管理画面・画像・判断待ちの記事は除く）",
+        "# 上記以外はブログのトップへ（WordPress管理画面・画像は除く）",
         "RewriteCond %{REQUEST_URI} !^/(wp-admin|wp-login\\.php|wp-content|wp-includes|wp-json)",
-        f"RewriteCond %{{REQUEST_URI}} !^/idea/({hold})/?$",
+    ]
+    if M.HOLD:
+        hold = "|".join(re.escape(s) for s in M.HOLD)
+        lines.append(f"RewriteCond %{{REQUEST_URI}} !^/idea/({hold})/?$")
+    lines += [
         f"RewriteRule ^ {M.NEW_BLOG} [R=301,L]",
         "</IfModule>",
         "# ---- kizku.com リダイレクト（ここまで） ----",

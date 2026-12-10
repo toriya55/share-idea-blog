@@ -20,26 +20,33 @@ MIGRATE = [
     "gothicfont", "foodec",
 ]
 
-# ③ 移したあと書き直す（表示回数は多いがクリックが少ない／情報が古い）
-REWRITE = [
-    "shopify-ga4", "price-setting", "amazonseo", "trademark-2", "pre-order",
-    "member-registration",
-]
+# ③ 書き直し予定だったが不要と決定（2026/12/10）→ 内容の近い記事へリダイレクト（REDIRECT を参照）
+REWRITE = []
 
-# ② EC支援と関係が薄い：判断待ち（kizku.comに残したまま）
-HOLD = ["hoikushi", "youtuber-rule", "ikujimedia"]
+# ② EC支援と関係が薄い：不要と決定（2026/12/10）→ DROP へ
+HOLD = []
 
 # 移さない
 DROP = [
     "list",         # パスワード保護の記事
     "ecsupport",    # 会員限定・情報が古いため移行しない（2026/12/9 決定）
     "paymentcost",  # 会員限定・情報が古いため移行しない（2026/12/9 決定）
+    "hoikushi", "youtuber-rule", "ikujimedia",  # EC支援と関係が薄いため移行しない（2026/12/10 決定）
 ]
 
 # 別の記事へ寄せる
 REDIRECT = {
     "leaflet-template": "leaflets",
-    "soldout": "pre-order",
+    "soldout": "product-page-ideas#soldout-page",
+    # 書き直し予定だった6本（不要と決定。2026/12/10）
+    "shopify-ga4": "ec-seo-basics",
+    "price-setting": "product-planning-ideas",
+    "amazonseo": "ec-seo-basics",
+    "trademark-2": "trademark",
+    "pre-order": "product-page-ideas#soldout-page",
+    "member-registration": "purchase-flow-ideas",
+    # 会員限定で本文が取れず、まとめ記事に入らなかった（2026/12/9）→ 近い見出しへ
+    "snsfollower2": "sns-channel-ideas#snsfollower",
 }
 
 # ④ まとめ記事（ハンドル: タイトル, 統合する旧スラッグ）
@@ -137,7 +144,7 @@ def slug_target(slug: str):
 def all_slugs():
     s = MIGRATE + REWRITE + HOLD + DROP + list(REDIRECT)
     for g in GROUPS.values():
-        s += g["slugs"]
+        s += [x for x in g["slugs"] if x not in s]
     return s
 
 

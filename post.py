@@ -61,7 +61,7 @@ def existing_articles(shop):
     while True:
         d = shop.gql(
             """query($id:ID!, $after:String){ blog(id:$id){ articles(first:100, after:$after){
-                 nodes{ handle title image{ url } } pageInfo{ hasNextPage endCursor } } } }""",
+                 nodes{ handle title createdAt image{ url } } pageInfo{ hasNextPage endCursor } } } }""",
             {"id": shop.blog_id, "after": cursor})
         page = d["blog"]["articles"]
         out += page["nodes"]
@@ -149,6 +149,13 @@ def main():
     log(f"■ 観点：{perspective}")
     shop = Shopify()
     arts = existing_articles(shop)
+    today = dt.datetime.now(JST).date().isoformat()
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not args.dry_run:
+        posted = [a for a in arts if a.get("createdAt") and
+                  dt.datetime.fromisoformat(a["createdAt"].replace("Z", "+00:00")).astimezone(JST).date().isoformat() == today]
+        if posted:
+            log(f"   今日はすでに投稿済み（{posted[0]['title']}）のため、定時実行をスキップします")
+            return
     taken = {a["handle"] for a in arts}
     used_images = [a["image"]["url"] for a in arts if a.get("image")]
     log(f"   既存記事：{len(arts)}本")
